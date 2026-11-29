@@ -468,7 +468,8 @@ async function refreshBillStatus(id) {
   await pool.execute("UPDATE tagihan SET status=CASE WHEN total_dibayar=0 THEN 'Belum Dibayar' WHEN total_dibayar>=nominal THEN 'Lunas' ELSE 'Belum Lunas' END WHERE id=?", [id]);
 }
 
-async function start() {
+async function initializeDatabase() {
+  if (pool) return;
   pool = createDatabasePool(process.env.DATABASE_URL);
   await pool.query("SELECT 1");
   const schema = fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8");
@@ -487,7 +488,15 @@ async function start() {
       console.log("Admin awal berhasil dibuat dari environment.");
     }
   }
+}
+
+async function start() {
+  await initializeDatabase();
   app.listen(port, () => console.log(`SANTRI-CATAT API berjalan pada port ${port}`));
 }
 
-start().catch((error) => { console.error("Gagal memulai server SANTRI-CATAT:", error); process.exit(1); });
+if (require.main === module) {
+  start().catch((error) => { console.error("Gagal memulai server SANTRI-CATAT:", error); process.exit(1); });
+}
+
+module.exports = { app, initializeDatabase };
