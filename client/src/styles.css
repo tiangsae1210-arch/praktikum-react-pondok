@@ -325,8 +325,9 @@ tbody tr:last-child td { border-bottom: 0; }
 @media (max-width: 760px) {
   .login-page { grid-template-columns: 1fr; }
   .login-art { display: none; }
-  .login-panel { min-height: 100vh; padding: 28px 22px 65px; }
-  .mobile-brand { display: flex; align-items: center; gap: 10px; font-family: Manrope,sans-serif; color: #214e38; font-size: 13px; margin-bottom: 40px; }
+  .login-panel { min-height: 100vh; padding: 28px 28px 65px; justify-content: flex-start; }
+  .login-form-wrap { max-width: none; }
+  .mobile-brand { display: none; }
   .mobile-brand .brand-mark { width: 44px; height: 44px; }
   .login-form-wrap h2 { font-size: 25px; }
   .sidebar { position: fixed; left: 0; top: 0; bottom: 0; height: 100dvh; transform: translateX(-105%); transition: transform .22s ease; box-shadow: 10px 0 30px rgba(0,0,0,.12); }

@@ -157,7 +157,7 @@ function Login() {
       <div className="form-eyebrow">SELAMAT DATANG KEMBALI</div><h2>Masuk ke akun admin</h2><p className="form-intro">Masukkan kredensial Anda untuk melanjutkan.</p>
       {error && <div className="alert-error" role="alert">{error}</div>}
       <form className="login-form" onSubmit={submit}>
-        <TextInput label="Username atau email" name="username" placeholder="contoh: admin@pesantren.id" autoComplete="username" required />
+        <TextInput label="Username atau email" name="username" placeholder="admin" autoComplete="username" required />
         <Field label="Password" required><div className="password-wrap"><input name="password" type={showPassword ? "text" : "password"} placeholder="Masukkan password" autoComplete="current-password" required /><button className="password-toggle" type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? "Sembunyikan password" : "Tampilkan password"}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></Field>
         <button className="button button-primary login-button" disabled={busy}>{busy ? <><span className="button-spinner" /> Memeriksa...</> : <>Masuk ke Dashboard <ArrowRight size={17} /></>}</button>
       </form><div className="login-secure"><ShieldCheck size={15} /> Akses khusus administrator pesantren</div>
