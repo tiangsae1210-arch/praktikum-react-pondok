@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, ArrowLeft, ArrowRight,
-  CalendarDays, Camera, Check, ChevronDown, CircleDollarSign, ClipboardList, CreditCard,
+  CalendarDays, Camera, ChevronDown, CircleDollarSign, ClipboardList, CreditCard,
   FileBarChart2, FileSpreadsheet, Home, LogOut, Menu, Pencil, Plus, Printer,
   Search, Settings, ShieldCheck, Trash2, TrendingDown, TrendingUp, Users, X,
   Eye, EyeOff, Wallet,
@@ -149,10 +149,6 @@ function Login() {
     } finally { setBusy(false); }
   }
   return <main className="login-page">
-    <div className="login-art"><div className="login-brand"><span className="brand-mark"><img src="/logo-pondok.png" alt="Logo Pondok Pesantren" /></span><span>SYAHRIAH<span className="brand-accent"> PESANTREN</span></span></div>
-      <div className="art-copy"><div className="art-pill"><ShieldCheck size={14} /> ADMINISTRASI PESANTREN</div><h1>Kelola keuangan<br />dengan lebih <em>tenang.</em></h1><p>Satu ruang untuk pencatatan syahriyah yang rapi, transparan, dan mudah dipantau.</p><div className="art-summary"><div className="art-summary-icon"><CircleDollarSign size={22} /></div><div><strong>Catat dengan aman</strong><span>Data tersimpan terpusat dan terlindungi.</span></div><Check size={19} className="art-check" /></div></div>
-      <div className="art-footer">Syahriah Pesantren<span>•</span> Sistem Administrasi Keuangan</div>
-    </div>
     <div className="login-panel"><div className="login-form-wrap"><div className="mobile-brand"><span className="brand-mark"><img src="/logo-pondok.png" alt="Logo Pondok Pesantren" /></span><strong>SYAHRIAH PESANTREN</strong></div>
       <div className="form-eyebrow">SELAMAT DATANG KEMBALI</div><h2>Masuk ke akun admin</h2><p className="form-intro">Masukkan kredensial Anda untuk melanjutkan.</p>
       {error && <div className="alert-error" role="alert">{error}</div>}
