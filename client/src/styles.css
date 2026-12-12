@@ -138,7 +138,7 @@ a { color: inherit; text-decoration: none; }
 
 /* Dashboard cards and tables */
 .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; margin-bottom: 16px; }
-.stats-grid.dashboard-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.stats-grid.dashboard-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .stats-grid.expense-summary { grid-template-columns: minmax(0, 1fr); }
 .stat-card, .panel, .report-metric { background: var(--surface); border: 1px solid #edf0ed; border-radius: 10px; box-shadow: var(--shadow); }
 .stat-card { padding: 16px 16px 14px; min-width: 0; }
@@ -309,7 +309,7 @@ tbody tr:last-child td { border-bottom: 0; }
   .content { padding: 24px 23px 18px; }
   .topbar { padding: 0 23px; }
   .stats-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .stats-grid.dashboard-stats { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .stats-grid.dashboard-stats { grid-template-columns: repeat(4,minmax(0,1fr)); }
   .dashboard-grid, .dashboard-lower { grid-template-columns: 1fr 1fr; }
   .today-pill { font-size: 9px; }
 }
@@ -336,6 +336,7 @@ tbody tr:last-child td { border-bottom: 0; }
   .page-title h1 { font-size: 21px; }
   .page-title > .button { align-self: center; }
   .dashboard-grid, .dashboard-lower { grid-template-columns: 1fr; }
+  .stats-grid.dashboard-stats { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .toolbar-filters { flex-wrap: wrap; justify-content: flex-end; }
   .search-box { min-width: 180px; }
   .report-filter-form { grid-template-columns: repeat(2,minmax(0,1fr)); }

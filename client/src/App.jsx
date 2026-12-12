@@ -288,9 +288,7 @@ function Dashboard() {
   if (!data) return <Spinner />;
   const stats = [
     { label: "Santri Aktif", value: data.activeStudents, icon: Users, tone: "mint", note: "Terdaftar saat ini", format: false },
-    { label: "Tagihan Bulan Ini", value: data.billed, icon: ClipboardList, tone: "blue", note: "Periode berjalan", format: true },
     { label: "Pembayaran Bulan Ini", value: data.collected, icon: Wallet, tone: "gold", note: "Dana telah diterima", format: true },
-    { label: "Pengeluaran Bulan Ini", value: data.monthlyExpenses, icon: TrendingDown, tone: "rose", note: "Dana yang digunakan", format: true },
     { label: "Saldo Kas", value: data.balance, icon: Wallet, tone: "mint", note: "Pembayaran dikurangi pengeluaran", format: true },
     { label: "Total Tunggakan", value: data.arrears, icon: TrendingDown, tone: "rose", note: "Belum lunas", format: true },
   ];
@@ -509,12 +507,22 @@ function Bills() {
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [periodSummary, setPeriodSummary] = useState(null);
   const load = () => {
     setLoading(true);
     api(`/tagihan?search=${encodeURIComponent(search)}&periode=${encodeURIComponent(period)}&status=${encodeURIComponent(status)}`)
       .then(setBills).catch((error) => notify(error.message, "error")).finally(() => setLoading(false));
   };
   useEffect(() => { const timer = setTimeout(load, 180); return () => clearTimeout(timer); }, [search, period, status]);
+  useEffect(() => {
+    let active = true;
+    api(`/tagihan?periode=${encodeURIComponent(period)}`)
+      .then((rows) => {
+        if (active) setPeriodSummary({ period, total: rows.reduce((sum, bill) => sum + Number(bill.nominal), 0), count: rows.length });
+      })
+      .catch((error) => { if (active) notify(error.message, "error"); });
+    return () => { active = false; };
+  }, [period]);
   async function save(event) {
     event.preventDefault(); setSaving(true);
     const values = Object.fromEntries(new FormData(event.currentTarget));
@@ -532,6 +540,9 @@ function Bills() {
   }
   return <>
     <PageTitle eyebrow="KEWAJIBAN BULANAN" title="Tagihan Syahriyah" description="Pantau status pembayaran santri." />
+    <section className="stats-grid expense-summary">
+      <article className="stat-card"><div className="stat-top"><span>Total tagihan · {monthYear(period)}</span><span className="stat-icon blue"><ClipboardList size={19} /></span></div><div className="stat-value">{periodSummary?.period === period ? money(periodSummary.total) : "—"}</div><div className="stat-note">{periodSummary?.period === period ? `${periodSummary.count} tagihan pada periode terpilih` : "Memuat total tagihan..."}</div></article>
+    </section>
     <section className="panel"><div className="table-toolbar"><div><h2>Daftar tagihan</h2><p>{bills.length} tagihan ditampilkan</p></div><div className="toolbar-filters"><label className="search-box"><Search size={16} /><input placeholder="Cari nama atau NIS..." value={search} onChange={(event) => setSearch(event.target.value)} /></label><input className="filter-select" type="month" value={period} onChange={(event) => setPeriod(event.target.value)} /><select className="filter-select" value={status} onChange={(event) => setStatus(event.target.value)}><option value="">Semua status</option><option>Belum Dibayar</option><option>Belum Lunas</option><option>Lunas</option></select></div></div>
       {loading ? <Spinner /> : <DataTable columns={["Santri", "Periode", "Rincian tagihan", "Dibayar", "Sisa", "Tanggal bayar", "Status", "Aksi"]} rows={bills} empty="Belum ada tagihan." renderRow={(row) => <tr key={row.id}><td><div className="person-cell"><div className="mini-avatar">{row.nama.slice(0, 1)}</div><div><strong>{row.nama}</strong><span>{row.nis}</span></div></div></td><td className="code-cell">{monthYear(row.periode)}</td><td>{money(row.nominal)}<FeeBreakdown bill={row} /></td><td>{money(row.total_dibayar)}</td><td className={Number(row.nominal) - Number(row.total_dibayar) ? "arrears-amount" : ""}>{money(Number(row.nominal) - Number(row.total_dibayar))}</td><td>{row.tanggal_bayar ? date(row.tanggal_bayar) : "—"}</td><td><span className={`badge ${row.status === "Lunas" ? "badge-success" : row.status === "Belum Lunas" ? "badge-warning" : "badge-danger"}`}>{row.status}</span></td><td><div className="row-actions"><button title="Edit tagihan" onClick={() => setModal({ edit: row })}><Pencil size={15} /></button><button title="Hapus tagihan" className="danger-action" onClick={() => remove(row)}><Trash2 size={15} /></button></div></td></tr>} />}</section>
     {modal && <Modal title="Edit tagihan" onClose={() => setModal(null)}><form className="modal-form" onSubmit={save}>
