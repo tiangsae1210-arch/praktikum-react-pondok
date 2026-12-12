@@ -218,6 +218,81 @@ app.post("/api/santri", authenticated, asyncRoute(async (req, res) => {
   } finally { connection.release(); }
 }));
 
+app.post("/api/santri/import", authenticated, asyncRoute(async (req, res) => {
+  const { students } = req.body || {};
+  if (!Array.isArray(students) || !students.length) throw fail(400, "File import tidak berisi data santri.");
+  if (students.length > 500) throw fail(400, "Maksimal 500 santri per import.");
+
+  const validationErrors = [];
+  const validated = students.map((input, index) => {
+    try { return validateStudent(input || {}); }
+    catch (error) {
+      validationErrors.push(`Baris ${index + 2}: ${error.message}`);
+      return null;
+    }
+  });
+  if (validationErrors.length) throw fail(400, validationErrors.slice(0, 10).join(" "));
+
+  const nisRows = new Map();
+  validated.forEach((student, index) => {
+    nisRows.set(student.nis, [...(nisRows.get(student.nis) || []), index + 2]);
+  });
+  const duplicateRows = [...nisRows.entries()].filter(([, rows]) => rows.length > 1);
+  if (duplicateRows.length) {
+    throw fail(400, `NIS duplikat pada file: ${duplicateRows.map(([nis, rows]) => `${nis} (baris ${rows.join(", ")})`).join("; ")}.`);
+  }
+  const [existing] = await pool.execute(
+    "SELECT nis FROM santri WHERE nis = ANY(?)",
+    [validated.map((student) => student.nis)],
+  );
+  if (existing.length) {
+    throw fail(409, `NIS berikut sudah terdaftar: ${existing.map((student) => student.nis).join(", ")}.`);
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const inserted = [];
+    const studentColumns = "nis,nama,jenis_kelamin,kelas,asrama,no_hp_wali,alamat,tanggal_masuk,status";
+    for (let offset = 0; offset < validated.length; offset += 100) {
+      const batch = validated.slice(offset, offset + 100);
+      let parameter = 0;
+      const placeholders = batch.map(() =>
+        `(${Array.from({ length: 9 }, () => `$${++parameter}`).join(",")})`,
+      );
+      const result = await connection.query(
+        `INSERT INTO santri (${studentColumns}) VALUES ${placeholders.join(",")} RETURNING id,nis`,
+        batch.flatMap(studentValues),
+      );
+      inserted.push(...result.rows);
+    }
+
+    const insertedByNis = new Map(inserted.map((student) => [student.nis, student.id]));
+    const feeColumns = monthlyFeeItems.map(({ column }) => column);
+    const feeAmounts = monthlyFeeItems.map(({ amount }) => amount);
+    const billRows = validated.filter((student) => student.status === "Aktif").flatMap((student) =>
+      billingPeriodsFrom(student.tanggal_masuk).map((periode) => [
+        insertedByNis.get(student.nis), periode, monthlyFee, ...feeAmounts,
+      ]),
+    );
+    const billColumns = `santri_id,periode,nominal,${feeColumns.join(",")}`;
+    const billValuesSql = `(${Array(3 + feeColumns.length).fill("?").join(",")})`;
+    for (let offset = 0; offset < billRows.length; offset += 250) {
+      const batch = billRows.slice(offset, offset + 250);
+      await connection.execute(
+        `INSERT INTO tagihan (${billColumns}) VALUES ${batch.map(() => billValuesSql).join(",")}`,
+        batch.flat(),
+      );
+    }
+    await connection.commit();
+    res.status(201).json({ imported: validated.length });
+  } catch (error) {
+    await connection.rollback();
+    if (error.code === "ER_DUP_ENTRY") throw fail(409, "Salah satu NIS sudah digunakan. Tidak ada perubahan yang disimpan.");
+    throw error;
+  } finally { connection.release(); }
+}));
+
 app.put("/api/santri/:id", authenticated, asyncRoute(async (req, res) => {
   const student = validateStudent(req.body);
   try {
@@ -454,7 +529,8 @@ function validateStudent(input = {}) {
   if (!["Laki-laki", "Perempuan"].includes(input.jenis_kelamin)) throw fail(400, "Jenis kelamin tidak valid.");
   if (!["Aktif", "Tidak Aktif"].includes(input.status)) throw fail(400, "Status santri tidak valid.");
   if (!/^\+?[0-9][0-9\s()-]{7,19}$/.test(input.no_hp_wali.trim())) throw fail(400, "Nomor HP wali tidak valid.");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.tanggal_masuk)) throw fail(400, "Tanggal masuk tidak valid.");
+  const joinDate = new Date(`${input.tanggal_masuk}T00:00:00.000Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.tanggal_masuk) || Number.isNaN(joinDate.getTime()) || joinDate.toISOString().slice(0, 10) !== input.tanggal_masuk) throw fail(400, "Tanggal masuk tidak valid.");
   return {
     nis: input.nis.trim(), nama: input.nama.trim(), jenis_kelamin: input.jenis_kelamin,
     kelas: input.kelas.trim(), asrama: String(input.asrama || "").trim(),

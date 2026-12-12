@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity, ArrowLeft, ArrowRight,
+  Activity, ArrowLeft, ArrowRight, Download,
   CalendarDays, Camera, ChevronDown, CircleDollarSign, ClipboardList, CreditCard,
   FileBarChart2, FileSpreadsheet, Home, LogOut, Menu, Pencil, Plus, Printer,
   Search, Settings, ShieldCheck, Trash2, TrendingDown, TrendingUp, Users, X,
@@ -326,6 +326,11 @@ function Students() {
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importPreview, setImportPreview] = useState(null);
+  const [readingImport, setReadingImport] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const importFileRef = useRef(null);
   const load = () => {
     setLoading(true);
     api(`/santri?search=${encodeURIComponent(search)}&status=${encodeURIComponent(status)}&page=${page}`)
@@ -351,11 +356,109 @@ function Students() {
     try { await api(`/santri/${student.id}`, { method: "DELETE" }); notify("Data santri berhasil dihapus."); load(); }
     catch (error) { notify(error.message, "error"); }
   }
+  async function downloadImportTemplate() {
+    try {
+      const XLSX = await import("xlsx");
+      const headers = ["NIS", "Nama", "Jenis Kelamin", "Kelas", "Asrama", "Nomor HP Wali", "Alamat", "Tanggal Masuk", "Status"];
+      const example = ["2026001", "Ahmad Santri", "Laki-laki", "1 Tsanawiyah", "Darussalam 02", "081234567890", "Jl. Contoh No. 1", "2026-07-01", "Aktif"];
+      const sheet = XLSX.utils.aoa_to_sheet([headers, example]);
+      sheet["!cols"] = headers.map(() => ({ wch: 20 }));
+      sheet.A2.z = "@";
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, sheet, "Data Santri");
+      XLSX.writeFile(workbook, "template-import-santri.xlsx");
+    } catch (error) { notify(error.message, "error"); }
+  }
+  async function readImportFile(event) {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    setImportPreview(null);
+    setReadingImport(true);
+    try {
+      const XLSX = await import("xlsx");
+      const workbook = XLSX.read(await file.arrayBuffer(), { cellDates: true });
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      if (!sheet) throw new Error("File Excel tidak memiliki lembar kerja.");
+      const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "", blankrows: false });
+      const headers = rows[0]?.map((header) => String(header).trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ")) || [];
+      const aliases = {
+        nis: ["nis", "nomor induk santri"],
+        nama: ["nama", "nama santri", "nama lengkap"],
+        jenis_kelamin: ["jenis kelamin", "jk"],
+        kelas: ["kelas"],
+        asrama: ["asrama"],
+        no_hp_wali: ["nomor hp wali", "no hp wali", "kontak wali", "no hp orang tua"],
+        alamat: ["alamat"],
+        tanggal_masuk: ["tanggal masuk", "tanggal masuk pondok"],
+        status: ["status", "status santri"],
+      };
+      const columns = Object.fromEntries(Object.entries(aliases).map(([field, names]) => [
+        field, headers.findIndex((header) => names.includes(header)),
+      ]));
+      const required = ["nis", "nama", "jenis_kelamin", "kelas", "no_hp_wali", "alamat", "tanggal_masuk"];
+      const missing = required.filter((field) => columns[field] < 0);
+      if (missing.length) throw new Error(`Kolom wajib tidak ditemukan: ${missing.join(", ")}. Gunakan template import santri.`);
+      const parsed = rows.slice(1).map((cells, index) => {
+        const cell = (field) => columns[field] < 0 ? "" : cells[columns[field]] ?? "";
+        const student = Object.fromEntries(Object.keys(aliases).map((field) => [
+          field, String(cell(field)).trim(),
+        ]));
+        if (cell("tanggal_masuk") instanceof Date && !Number.isNaN(cell("tanggal_masuk").getTime())) {
+          student.tanggal_masuk = cell("tanggal_masuk").toISOString().slice(0, 10);
+        } else if (typeof cell("tanggal_masuk") === "number") {
+          const dateParts = XLSX.SSF.parse_date_code(cell("tanggal_masuk"));
+          student.tanggal_masuk = dateParts
+            ? `${dateParts.y}-${String(dateParts.m).padStart(2, "0")}-${String(dateParts.d).padStart(2, "0")}`
+            : "";
+        }
+        const isBlank = Object.values(student).every((value) => !value);
+        student.status = student.status || "Aktif";
+        const errors = [];
+        for (const field of required) if (!student[field]) errors.push(`${field.replaceAll("_", " ")} wajib diisi`);
+        if (student.jenis_kelamin && !["Laki-laki", "Perempuan"].includes(student.jenis_kelamin)) errors.push("jenis kelamin harus Laki-laki atau Perempuan");
+        if (student.no_hp_wali && !/^\+?[0-9][0-9\s()-]{7,19}$/.test(student.no_hp_wali)) errors.push("nomor HP wali tidak valid");
+        if (student.tanggal_masuk) {
+          const date = new Date(`${student.tanggal_masuk}T00:00:00Z`);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(student.tanggal_masuk) || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== student.tanggal_masuk) errors.push("tanggal masuk harus berupa tanggal Excel atau YYYY-MM-DD");
+        }
+        if (student.status && !["Aktif", "Tidak Aktif"].includes(student.status)) errors.push("status harus Aktif atau Tidak Aktif");
+        return { row: index + 2, student, errors, isBlank };
+      }).filter(({ isBlank }) => !isBlank);
+      const nisRows = new Map();
+      parsed.forEach(({ row, student }) => {
+        if (student.nis) nisRows.set(student.nis, [...(nisRows.get(student.nis) || []), row]);
+      });
+      parsed.forEach((entry) => {
+        const duplicates = nisRows.get(entry.student.nis);
+        if (duplicates?.length > 1) entry.errors.push(`NIS duplikat pada baris ${duplicates.join(", ")}`);
+      });
+      setImportPreview(parsed);
+    } catch (error) { notify(error.message, "error"); }
+    finally {
+      setReadingImport(false);
+      if (importFileRef.current) importFileRef.current.value = "";
+    }
+  }
+  async function importStudents() {
+    if (!importPreview?.length || importPreview.some(({ errors }) => errors.length)) return;
+    setImporting(true);
+    try {
+      const result = await api("/santri/import", {
+        method: "POST",
+        body: { students: importPreview.map(({ student }) => student) },
+      });
+      notify(`${result.imported} data santri berhasil diimpor.`);
+      setImportOpen(false);
+      setImportPreview(null);
+      load();
+    } catch (error) { notify(error.message, "error"); }
+    finally { setImporting(false); }
+  }
   return <>
-    <PageTitle eyebrow="DATA MASTER" title="Data Santri" description="Kelola informasi santri dan status keaktifannya." action={<button className="button button-primary" onClick={() => setSelected({})}><Plus size={17} /> Tambah Santri</button>} />
+    <PageTitle eyebrow="DATA MASTER" title="Data Santri" description="Kelola informasi santri dan status keaktifannya." action={<div className="report-actions"><button className="button button-outline" onClick={() => { setImportPreview(null); setImportOpen(true); }}><FileSpreadsheet size={16} /> Import Excel</button><button className="button button-primary" onClick={() => setSelected({})}><Plus size={17} /> Tambah Santri</button></div>} />
     <section className="panel">
       <div className="table-toolbar"><div><h2>Daftar santri</h2><p>{result.total} santri terdaftar</p></div><div className="toolbar-filters"><label className="search-box"><Search size={16} /><input placeholder="Cari nama atau NIS..." value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} /></label><select className="filter-select" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="">Semua status</option><option>Aktif</option><option>Tidak Aktif</option></select></div></div>
-      {loading ? <Spinner /> : <DataTable columns={["NIS", "Nama santri", "Jenis kelamin", "Kelas / asrama", "Kontak wali", "Masuk", "Status", "Aksi"]} rows={result.rows} empty="Belum ada data santri." renderRow={(row) => <tr key={row.id}><td className="code-cell">{row.nis}</td><td><div className="person-cell"><div className="mini-avatar">{row.nama.slice(0, 1)}</div><div><strong>{row.nama}</strong><span>{row.alamat}</span></div></div></td><td>{row.jenis_kelamin}</td><td><strong className="regular-strong">{row.kelas}</strong><span className="table-sub">{row.asrama || "—"}</span></td><td>{row.no_hp_wali}</td><td>{date(row.tanggal_masuk)}</td><td><span className={`badge ${row.status === "Aktif" ? "badge-success" : "badge-muted"}`}>{row.status}</span></td><td><div className="row-actions"><button title="Edit santri" onClick={() => setSelected(row)}><Pencil size={15} /></button><button title="Hapus santri" className="danger-action" onClick={() => remove(row)}><Trash2 size={15} /></button></div></td></tr>} />}
+      {loading ? <Spinner /> : <DataTable columns={["NIS", "Nama santri", "Jenis kelamin", "Kelas", "Asrama", "Kontak wali", "Masuk", "Status", "Aksi"]} rows={result.rows} empty="Belum ada data santri." renderRow={(row) => <tr key={row.id}><td className="code-cell">{row.nis}</td><td><div className="person-cell"><div className="mini-avatar">{row.nama.slice(0, 1)}</div><div><strong>{row.nama}</strong><span>{row.alamat}</span></div></div></td><td>{row.jenis_kelamin}</td><td>{row.kelas}</td><td>{row.asrama || "—"}</td><td>{row.no_hp_wali}</td><td>{date(row.tanggal_masuk)}</td><td><span className={`badge ${row.status === "Aktif" ? "badge-success" : "badge-muted"}`}>{row.status}</span></td><td><div className="row-actions"><button title="Edit santri" onClick={() => setSelected(row)}><Pencil size={15} /></button><button title="Hapus santri" className="danger-action" onClick={() => remove(row)}><Trash2 size={15} /></button></div></td></tr>} />}
       <Pagination page={result.page} pages={result.pages} total={result.total} onChange={setPage} />
     </section>
     {selected && <Modal title={selected.id ? "Edit data santri" : "Tambah santri"} onClose={() => setSelected(null)} wide><form className="modal-form" onSubmit={save}>
@@ -366,6 +469,23 @@ function Students() {
         <label className="field field-full"><span>Alamat <b className="required">*</b></span><textarea name="alamat" defaultValue={selected.alamat} rows="3" required placeholder="Alamat lengkap santri" /></label>
       </div><div className="modal-actions"><button type="button" className="button button-ghost" onClick={() => setSelected(null)}>Batal</button><button className="button button-primary" disabled={saving}>{saving ? "Menyimpan..." : "Simpan data"}</button></div>
     </form></Modal>}
+    {importOpen && <Modal title="Import data santri" onClose={() => { setImportOpen(false); setImportPreview(null); }} wide><div className="modal-form">
+      <p className="form-hint">Gunakan template Excel agar nama kolom sesuai. Kolom wajib: NIS, Nama, Jenis Kelamin, Kelas, Nomor HP Wali, Alamat, dan Tanggal Masuk. Asrama boleh kosong; Status akan diisi Aktif jika kosong. Maksimal 500 santri per import.</p>
+      <button type="button" className="button button-outline" onClick={downloadImportTemplate}><Download size={15} /> Unduh Template Excel</button>
+      <label className="field"><span>Pilih file Excel (.xlsx / .xls)</span><input ref={importFileRef} type="file" accept=".xlsx,.xls" onChange={readImportFile} /></label>
+      {readingImport && <Spinner text="Membaca file Excel..." />}
+      {importPreview && <div className="import-preview">
+        <strong>{importPreview.length} baris data ditemukan</strong>
+        {!importPreview.length && <p>File tidak berisi data santri.</p>}
+        {importPreview.some(({ errors }) => errors.length) && <div className="alert-error" role="alert">
+          <strong>Perbaiki data berikut sebelum import:</strong>
+          <ul>{importPreview.flatMap(({ row, errors }) => errors.map((error) => <li key={`${row}-${error}`}>Baris {row}: {error}</li>)).slice(0, 10)}</ul>
+          {importPreview.reduce((total, entry) => total + entry.errors.length, 0) > 10 && <p>Kesalahan lainnya tidak ditampilkan.</p>}
+        </div>}
+        {importPreview.length > 500 && <div className="alert-error">Maksimal 500 santri per import.</div>}
+      </div>}
+      <div className="modal-actions"><button type="button" className="button button-ghost" onClick={() => { setImportOpen(false); setImportPreview(null); }}>Batal</button><button type="button" className="button button-primary" onClick={importStudents} disabled={!importPreview?.length || importPreview.length > 500 || importPreview.some(({ errors }) => errors.length) || readingImport || importing}>{importing ? "Mengimpor..." : "Import Santri"}</button></div>
+    </div></Modal>}
   </>;
 }
 
@@ -379,7 +499,6 @@ function Pagination({ page, pages, total, onChange }) {
 function Bills() {
   const { notify } = useAuth();
   const [bills, setBills] = useState([]);
-  const [students, setStudents] = useState([]);
   const [search, setSearch] = useState("");
   const [period, setPeriod] = useState(currentMonth());
   const [status, setStatus] = useState("");
@@ -392,18 +511,12 @@ function Bills() {
       .then(setBills).catch((error) => notify(error.message, "error")).finally(() => setLoading(false));
   };
   useEffect(() => { const timer = setTimeout(load, 180); return () => clearTimeout(timer); }, [search, period, status]);
-  useEffect(() => { api("/santri?status=Aktif&limit=100").then((value) => setStudents(value.rows)).catch((error) => notify(error.message, "error")); }, []);
   async function save(event) {
     event.preventDefault(); setSaving(true);
     const values = Object.fromEntries(new FormData(event.currentTarget));
     try {
-      if (modal.edit) {
-        await api(`/tagihan/${modal.edit.id}`, { method: "PUT", body: values });
-        notify("Tagihan berhasil diperbarui.");
-      } else {
-        const result = await api("/tagihan/generate", { method: "POST", body: values });
-        notify(`${result.created} tagihan berhasil dibuat.`);
-      }
+      await api(`/tagihan/${modal.edit.id}`, { method: "PUT", body: values });
+      notify("Tagihan berhasil diperbarui.");
       setModal(null); load();
     } catch (error) { notify(error.message, "error"); }
     finally { setSaving(false); }
@@ -414,15 +527,13 @@ function Bills() {
     catch (error) { notify(error.message, "error"); }
   }
   return <>
-    <PageTitle eyebrow="KEWAJIBAN BULANAN" title="Tagihan Syahriyah" description="Buat tagihan per periode dan pantau status pembayaran santri." action={<button className="button button-primary" onClick={() => setModal({})}><Plus size={17} /> Buat Tagihan</button>} />
+    <PageTitle eyebrow="KEWAJIBAN BULANAN" title="Tagihan Syahriyah" description="Pantau status pembayaran santri." />
     <section className="panel"><div className="table-toolbar"><div><h2>Daftar tagihan</h2><p>{bills.length} tagihan ditampilkan</p></div><div className="toolbar-filters"><label className="search-box"><Search size={16} /><input placeholder="Cari nama atau NIS..." value={search} onChange={(event) => setSearch(event.target.value)} /></label><input className="filter-select" type="month" value={period} onChange={(event) => setPeriod(event.target.value)} /><select className="filter-select" value={status} onChange={(event) => setStatus(event.target.value)}><option value="">Semua status</option><option>Belum Dibayar</option><option>Belum Lunas</option><option>Lunas</option></select></div></div>
-      {loading ? <Spinner /> : <DataTable columns={["Santri", "Periode", "Rincian tagihan", "Dibayar", "Sisa", "Tanggal bayar", "Status", "Aksi"]} rows={bills} empty="Belum ada tagihan. Buat tagihan pertama untuk memulai." renderRow={(row) => <tr key={row.id}><td><div className="person-cell"><div className="mini-avatar">{row.nama.slice(0, 1)}</div><div><strong>{row.nama}</strong><span>{row.nis}</span></div></div></td><td className="code-cell">{monthYear(row.periode)}</td><td>{money(row.nominal)}<FeeBreakdown bill={row} /></td><td>{money(row.total_dibayar)}</td><td className={Number(row.nominal) - Number(row.total_dibayar) ? "arrears-amount" : ""}>{money(Number(row.nominal) - Number(row.total_dibayar))}</td><td>{row.tanggal_bayar ? date(row.tanggal_bayar) : "—"}</td><td><span className={`badge ${row.status === "Lunas" ? "badge-success" : row.status === "Belum Lunas" ? "badge-warning" : "badge-danger"}`}>{row.status}</span></td><td><div className="row-actions"><button title="Edit tagihan" onClick={() => setModal({ edit: row })}><Pencil size={15} /></button><button title="Hapus tagihan" className="danger-action" onClick={() => remove(row)}><Trash2 size={15} /></button></div></td></tr>} />}</section>
-    {modal && <Modal title={modal.edit ? "Edit tagihan" : "Buat tagihan syahriyah"} onClose={() => setModal(null)}><form className="modal-form" onSubmit={save}>
-      {!modal.edit && <SelectInput label="Santri" name="santriId" defaultValue="" required><option value="">Semua santri aktif</option>{students.map((student) => <option value={student.id} key={student.id}>{student.nama} · {student.nis}</option>)}</SelectInput>}
-      <div className="form-grid"><TextInput label="Periode tagihan" name="periode" type="month" defaultValue={modal.edit?.periode || currentMonth()} required /><TextInput label="Nominal (Rp)" name="nominal" type="number" min="1" step="1" defaultValue={modal.edit?.nominal || ""} required /></div>
-      {!modal.edit && <p className="form-hint">Pilih santri tertentu, atau biarkan pilihan kosong untuk membuat tagihan bagi seluruh santri aktif.</p>}
-      {modal.edit && <p className="form-hint">Tagihan yang sudah memiliki pembayaran tidak dapat diubah menjadi lebih kecil dari jumlah yang dibayar.</p>}
-      <div className="modal-actions"><button type="button" className="button button-ghost" onClick={() => setModal(null)}>Batal</button><button className="button button-primary" disabled={saving}>{saving ? "Menyimpan..." : modal.edit ? "Simpan perubahan" : "Buat tagihan"}</button></div>
+      {loading ? <Spinner /> : <DataTable columns={["Santri", "Periode", "Rincian tagihan", "Dibayar", "Sisa", "Tanggal bayar", "Status", "Aksi"]} rows={bills} empty="Belum ada tagihan." renderRow={(row) => <tr key={row.id}><td><div className="person-cell"><div className="mini-avatar">{row.nama.slice(0, 1)}</div><div><strong>{row.nama}</strong><span>{row.nis}</span></div></div></td><td className="code-cell">{monthYear(row.periode)}</td><td>{money(row.nominal)}<FeeBreakdown bill={row} /></td><td>{money(row.total_dibayar)}</td><td className={Number(row.nominal) - Number(row.total_dibayar) ? "arrears-amount" : ""}>{money(Number(row.nominal) - Number(row.total_dibayar))}</td><td>{row.tanggal_bayar ? date(row.tanggal_bayar) : "—"}</td><td><span className={`badge ${row.status === "Lunas" ? "badge-success" : row.status === "Belum Lunas" ? "badge-warning" : "badge-danger"}`}>{row.status}</span></td><td><div className="row-actions"><button title="Edit tagihan" onClick={() => setModal({ edit: row })}><Pencil size={15} /></button><button title="Hapus tagihan" className="danger-action" onClick={() => remove(row)}><Trash2 size={15} /></button></div></td></tr>} />}</section>
+    {modal && <Modal title="Edit tagihan" onClose={() => setModal(null)}><form className="modal-form" onSubmit={save}>
+      <div className="form-grid"><TextInput label="Periode tagihan" name="periode" type="month" defaultValue={modal.edit.periode} required /><TextInput label="Nominal (Rp)" name="nominal" type="number" min="1" step="1" defaultValue={modal.edit.nominal} required /></div>
+      <p className="form-hint">Tagihan yang sudah memiliki pembayaran tidak dapat diubah menjadi lebih kecil dari jumlah yang dibayar.</p>
+      <div className="modal-actions"><button type="button" className="button button-ghost" onClick={() => setModal(null)}>Batal</button><button className="button button-primary" disabled={saving}>{saving ? "Menyimpan..." : "Simpan perubahan"}</button></div>
     </form></Modal>}
   </>;
 }
