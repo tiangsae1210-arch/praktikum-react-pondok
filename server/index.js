@@ -459,11 +459,63 @@ app.post("/api/pembayaran", authenticated, asyncRoute(async (req, res) => {
   res.status(201).json(rows[0]);
 }));
 
+app.get("/api/pengeluaran", authenticated, asyncRoute(async (req, res) => {
+  const filters = [];
+  const values = [];
+  if (req.query.month) {
+    if (!periodPattern.test(req.query.month)) throw fail(400, "Filter bulan pengeluaran tidak valid.");
+    filters.push("TO_CHAR(tanggal, 'YYYY-MM') = ?");
+    values.push(req.query.month);
+  }
+  if (req.query.search) {
+    filters.push("(LOWER(kategori) LIKE LOWER(?) OR LOWER(keterangan) LIKE LOWER(?))");
+    const query = `%${String(req.query.search).slice(0, 100)}%`;
+    values.push(query, query);
+  }
+  const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
+  const [rows] = await pool.execute(
+    `SELECT * FROM pengeluaran ${where} ORDER BY tanggal DESC,id DESC`,
+    values,
+  );
+  res.json(rows);
+}));
+
+app.post("/api/pengeluaran", authenticated, asyncRoute(async (req, res) => {
+  const expense = validateExpense(req.body || {});
+  const [result] = await pool.execute(
+    "INSERT INTO pengeluaran (tanggal,kategori,keterangan,jumlah,metode_pembayaran) VALUES (?,?,?,?,?) RETURNING id",
+    [expense.tanggal, expense.kategori, expense.keterangan, expense.jumlah, expense.metode_pembayaran],
+  );
+  const [rows] = await pool.execute("SELECT * FROM pengeluaran WHERE id=?", [result.insertId]);
+  res.status(201).json(rows[0]);
+}));
+
+app.put("/api/pengeluaran/:id", authenticated, asyncRoute(async (req, res) => {
+  const expense = validateExpense(req.body || {});
+  const [result] = await pool.execute(
+    "UPDATE pengeluaran SET tanggal=?,kategori=?,keterangan=?,jumlah=?,metode_pembayaran=? WHERE id=?",
+    [expense.tanggal, expense.kategori, expense.keterangan, expense.jumlah, expense.metode_pembayaran, req.params.id],
+  );
+  if (!result.affectedRows) throw fail(404, "Data pengeluaran tidak ditemukan.");
+  const [rows] = await pool.execute("SELECT * FROM pengeluaran WHERE id=?", [req.params.id]);
+  res.json(rows[0]);
+}));
+
+app.delete("/api/pengeluaran/:id", authenticated, asyncRoute(async (req, res) => {
+  const [result] = await pool.execute("DELETE FROM pengeluaran WHERE id=?", [req.params.id]);
+  if (!result.affectedRows) throw fail(404, "Data pengeluaran tidak ditemukan.");
+  res.json({ ok: true });
+}));
+
 app.get("/api/dashboard", authenticated, asyncRoute(async (_req, res) => {
   const month = today().slice(0, 7);
   const [[studentStats]] = await pool.execute("SELECT COUNT(*) AS active FROM santri WHERE status='Aktif'");
   const [[billStats]] = await pool.execute("SELECT COALESCE(SUM(nominal),0) AS billed FROM tagihan WHERE periode=?", [month]);
   const [[paymentStats]] = await pool.execute("SELECT COALESCE(SUM(jumlah_bayar),0) AS collected FROM pembayaran WHERE TO_CHAR(tanggal_pembayaran, 'YYYY-MM')=?", [month]);
+  const [[expenseStats]] = await pool.execute("SELECT COALESCE(SUM(jumlah),0) AS expenses FROM pengeluaran WHERE TO_CHAR(tanggal, 'YYYY-MM')=?", [month]);
+  const [[balanceStats]] = await pool.execute(
+    "SELECT (SELECT COALESCE(SUM(jumlah_bayar),0) FROM pembayaran) - (SELECT COALESCE(SUM(jumlah),0) FROM pengeluaran) AS balance",
+  );
   const [[arrearsStats]] = await pool.execute(
     "SELECT COALESCE(SUM(nominal-total_dibayar),0) AS arrears FROM tagihan WHERE status!='Lunas' AND periode<=?",
     [month],
@@ -479,7 +531,7 @@ app.get("/api/dashboard", authenticated, asyncRoute(async (_req, res) => {
     "SELECT m.month, COALESCE(b.amount,0) AS tagihan, COALESCE(p.amount,0) AS pembayaran FROM (SELECT TO_CHAR(CURRENT_DATE - n * INTERVAL '1 month', 'YYYY-MM') AS month FROM GENERATE_SERIES(0, 5) AS periods(n)) m LEFT JOIN (SELECT periode,SUM(nominal) amount FROM tagihan GROUP BY periode) b ON b.periode=m.month LEFT JOIN (SELECT TO_CHAR(tanggal_pembayaran, 'YYYY-MM') AS month,SUM(jumlah_bayar) amount FROM pembayaran GROUP BY month) p ON p.month=m.month ORDER BY m.month",
   );
   const [statuses] = await pool.execute("SELECT status,COUNT(*) AS jumlah FROM tagihan GROUP BY status");
-  res.json({ activeStudents: studentStats.active, billed: billStats.billed, collected: paymentStats.collected, arrears: arrearsStats.arrears, recent, arrearsList: arrears, months, statuses });
+  res.json({ activeStudents: studentStats.active, billed: billStats.billed, collected: paymentStats.collected, monthlyExpenses: expenseStats.expenses, balance: balanceStats.balance, arrears: arrearsStats.arrears, recent, arrearsList: arrears, months, statuses });
 }));
 
 app.get("/api/reports", authenticated, asyncRoute(async (req, res) => {
@@ -539,6 +591,31 @@ function validateStudent(input = {}) {
   };
 }
 const studentValues = (s) => [s.nis, s.nama, s.jenis_kelamin, s.kelas, s.asrama, s.no_hp_wali, s.alamat, s.tanggal_masuk, s.status];
+
+function validateExpense(input = {}) {
+  const { tanggal, kategori, keterangan = "", jumlah, metodePembayaran } = input;
+  const expenseDate = new Date(`${tanggal}T00:00:00.000Z`);
+  const amount = Number(jumlah);
+  if (typeof tanggal !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(tanggal) || Number.isNaN(expenseDate.getTime()) || expenseDate.toISOString().slice(0, 10) !== tanggal) {
+    throw fail(400, "Tanggal pengeluaran tidak valid.");
+  }
+  if (typeof kategori !== "string" || !kategori.trim() || kategori.trim().length > 80) {
+    throw fail(400, "Kategori wajib diisi dan maksimal 80 karakter.");
+  }
+  if (typeof keterangan !== "string" || keterangan.length > 500) {
+    throw fail(400, "Keterangan maksimal 500 karakter.");
+  }
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 9999999999) {
+    throw fail(400, "Jumlah pengeluaran harus berupa bilangan bulat lebih dari nol.");
+  }
+  if (!["Tunai", "Transfer"].includes(metodePembayaran)) {
+    throw fail(400, "Metode pembayaran tidak valid.");
+  }
+  return {
+    tanggal, kategori: kategori.trim(), keterangan: keterangan.trim(),
+    jumlah: amount, metode_pembayaran: metodePembayaran,
+  };
+}
 
 async function refreshBillStatus(id) {
   await pool.execute("UPDATE tagihan SET status=CASE WHEN total_dibayar=0 THEN 'Belum Dibayar' WHEN total_dibayar>=nominal THEN 'Lunas' ELSE 'Belum Lunas' END WHERE id=?", [id]);

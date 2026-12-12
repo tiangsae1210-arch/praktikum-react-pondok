@@ -117,6 +117,7 @@ function App() {
         <Route path="/santri" element={<Students />} />
         <Route path="/tagihan" element={<Bills />} />
         <Route path="/pembayaran" element={<Payments />} />
+        <Route path="/pengeluaran" element={<Expenses />} />
         <Route path="/laporan" element={<Reports />} />
         <Route path="/akun" element={<Account />} />
       </Route>
@@ -218,6 +219,7 @@ const navigation = [
   { to: "/santri", label: "Data Santri", icon: Users },
   { to: "/tagihan", label: "Tagihan", icon: ClipboardList },
   { to: "/pembayaran", label: "Pembayaran", icon: CreditCard },
+  { to: "/pengeluaran", label: "Pengeluaran", icon: TrendingDown },
   { to: "/laporan", label: "Laporan", icon: FileBarChart2 },
 ];
 
@@ -288,12 +290,14 @@ function Dashboard() {
     { label: "Santri Aktif", value: data.activeStudents, icon: Users, tone: "mint", note: "Terdaftar saat ini", format: false },
     { label: "Tagihan Bulan Ini", value: data.billed, icon: ClipboardList, tone: "blue", note: "Periode berjalan", format: true },
     { label: "Pembayaran Bulan Ini", value: data.collected, icon: Wallet, tone: "gold", note: "Dana telah diterima", format: true },
+    { label: "Pengeluaran Bulan Ini", value: data.monthlyExpenses, icon: TrendingDown, tone: "rose", note: "Dana yang digunakan", format: true },
+    { label: "Saldo Kas", value: data.balance, icon: Wallet, tone: "mint", note: "Pembayaran dikurangi pengeluaran", format: true },
     { label: "Total Tunggakan", value: data.arrears, icon: TrendingDown, tone: "rose", note: "Belum lunas", format: true },
   ];
   const maxBar = Math.max(1, ...data.months.flatMap((item) => [Number(item.tagihan), Number(item.pembayaran)]));
   return <>
-    <PageTitle eyebrow="RINGKASAN" title="Dashboard" description="Pantau kondisi keuangan syahriyah pesantren hari ini." action={<div className="live-tag"><span /> Data diperbarui langsung</div>} />
-    <section className="stats-grid">{stats.map(({ label, value, icon: Icon, tone, note, format }) => <article className="stat-card" key={label}><div className="stat-top"><span>{label}</span><span className={`stat-icon ${tone}`}><Icon size={19} /></span></div><div className="stat-value">{format ? money(value) : new Intl.NumberFormat("id-ID").format(value)}</div><div className="stat-note"><span className={`note-icon ${tone}`}><Activity size={13} /></span>{note}</div></article>)}</section>
+    <PageTitle eyebrow="RINGKASAN" title="Dashboard" description="Pantau pembayaran, pengeluaran, dan saldo keuangan pesantren." action={<div className="live-tag"><span /> Data diperbarui langsung</div>} />
+    <section className="stats-grid dashboard-stats">{stats.map(({ label, value, icon: Icon, tone, note, format }) => <article className="stat-card" key={label}><div className="stat-top"><span>{label}</span><span className={`stat-icon ${tone}`}><Icon size={19} /></span></div><div className="stat-value">{format ? money(value) : new Intl.NumberFormat("id-ID").format(value)}</div><div className="stat-note"><span className={`note-icon ${tone}`}><Activity size={13} /></span>{note}</div></article>)}</section>
     <section className="dashboard-grid">
       <article className="panel chart-panel"><div className="panel-heading"><div><h2>Tagihan & pembayaran</h2><p>Perbandingan enam bulan terakhir</p></div><span className="period-label"><CalendarDays size={14} /> 6 bulan</span></div>
         <div className="chart-legend"><span><i className="legend-bill" />Tagihan</span><span><i className="legend-paid" />Pembayaran</span></div>
@@ -628,6 +632,62 @@ function Payments() {
         <SelectInput label="Metode pembayaran" name="metodePembayaran" required><option>Tunai</option><option>Transfer</option></SelectInput><TextInput label="Keterangan" name="keterangan" placeholder="Opsional" /></div>
       {selectedStudent && !studentBills.length && <div className="form-hint">Santri ini tidak memiliki tagihan yang masih terbuka.</div>}
       <div className="modal-actions"><button type="button" className="button button-ghost" onClick={closePaymentModal}>Batal</button><button className="button button-primary" disabled={saving || !studentId || !studentBills.length}>{saving ? "Menyimpan..." : "Simpan pembayaran"}</button></div>
+    </form></Modal>}
+  </>;
+}
+
+function Expenses() {
+  const { notify } = useAuth();
+  const [expenses, setExpenses] = useState([]);
+  const [search, setSearch] = useState("");
+  const [month, setMonth] = useState(currentMonth());
+  const [loading, setLoading] = useState(true);
+  const [modal, setModal] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const load = () => {
+    setLoading(true);
+    api(`/pengeluaran?search=${encodeURIComponent(search)}&month=${encodeURIComponent(month)}`)
+      .then(setExpenses).catch((error) => notify(error.message, "error")).finally(() => setLoading(false));
+  };
+  useEffect(() => { const timer = setTimeout(load, 180); return () => clearTimeout(timer); }, [search, month]);
+  async function save(event) {
+    event.preventDefault();
+    setSaving(true);
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    try {
+      await api(modal?.id ? `/pengeluaran/${modal.id}` : "/pengeluaran", {
+        method: modal?.id ? "PUT" : "POST",
+        body: values,
+      });
+      notify(modal?.id ? "Pengeluaran berhasil diperbarui." : "Pengeluaran berhasil dicatat.");
+      setModal(null);
+      load();
+    } catch (error) { notify(error.message, "error"); }
+    finally { setSaving(false); }
+  }
+  async function remove(expense) {
+    if (!window.confirm(`Hapus catatan pengeluaran ${expense.kategori} sebesar ${money(expense.jumlah)}?`)) return;
+    try {
+      await api(`/pengeluaran/${expense.id}`, { method: "DELETE" });
+      notify("Catatan pengeluaran berhasil dihapus.");
+      load();
+    } catch (error) { notify(error.message, "error"); }
+  }
+  const total = expenses.reduce((sum, expense) => sum + Number(expense.jumlah), 0);
+  return <>
+    <PageTitle eyebrow="PENCATATAN KEUANGAN" title="Pengeluaran" description="Catat dan pantau pengeluaran pesantren." action={<button className="button button-primary" onClick={() => setModal({})}><Plus size={17} /> Catat Pengeluaran</button>} />
+    <section className="stats-grid expense-summary">
+      <article className="stat-card"><div className="stat-top"><span>Total pengeluaran · {monthYear(month)}</span><span className="stat-icon rose"><TrendingDown size={19} /></span></div><div className="stat-value">{money(total)}</div><div className="stat-note">{expenses.length} catatan pada filter saat ini</div></article>
+    </section>
+    <section className="panel"><div className="table-toolbar"><div><h2>Riwayat pengeluaran</h2><p>{expenses.length} catatan ditampilkan</p></div><div className="toolbar-filters"><label className="search-box"><Search size={16} /><input placeholder="Cari kategori atau keterangan..." value={search} onChange={(event) => setSearch(event.target.value)} /></label><input className="filter-select" type="month" aria-label="Filter bulan pengeluaran" value={month} onChange={(event) => setMonth(event.target.value)} /></div></div>
+      {loading ? <Spinner /> : <DataTable columns={["Tanggal", "Kategori", "Keterangan", "Jumlah", "Metode", "Aksi"]} rows={expenses} empty="Tidak ada pengeluaran yang sesuai dengan filter." renderRow={(row) => <tr key={row.id}><td>{date(row.tanggal)}</td><td><span className="badge badge-muted">{row.kategori}</span></td><td>{row.keterangan || "—"}</td><td className="amount-cell">{money(row.jumlah)}</td><td><span className="method-chip">{row.metode_pembayaran}</span></td><td><div className="row-actions"><button title="Edit pengeluaran" onClick={() => setModal(row)}><Pencil size={15} /></button><button title="Hapus pengeluaran" className="danger-action" onClick={() => remove(row)}><Trash2 size={15} /></button></div></td></tr>} />}</section>
+    {modal && <Modal title={modal.id ? "Edit pengeluaran" : "Catat pengeluaran"} onClose={() => setModal(null)}><form className="modal-form" onSubmit={save}>
+      <div className="form-grid"><TextInput label="Tanggal" name="tanggal" type="date" defaultValue={modal.tanggal?.slice(0, 10) || dateInputToday()} required /><TextInput label="Jumlah (Rp)" name="jumlah" type="number" min="1" max="9999999999" step="1" defaultValue={modal.jumlah || ""} required />
+        <SelectInput label="Kategori" name="kategori" defaultValue={modal.kategori || "Operasional"} required><option>Operasional</option><option>Konsumsi</option><option>Perlengkapan</option><option>Pemeliharaan</option><option>Transportasi</option><option>Lainnya</option></SelectInput>
+        <SelectInput label="Metode pembayaran" name="metodePembayaran" defaultValue={modal.metode_pembayaran || "Tunai"} required><option>Tunai</option><option>Transfer</option></SelectInput>
+        <label className="field field-full"><span>Keterangan</span><textarea name="keterangan" defaultValue={modal.keterangan || ""} maxLength="500" rows="3" placeholder="Rincian pengeluaran (opsional)" /></label>
+      </div>
+      <div className="modal-actions"><button type="button" className="button button-ghost" onClick={() => setModal(null)}>Batal</button><button className="button button-primary" disabled={saving}>{saving ? "Menyimpan..." : modal.id ? "Simpan perubahan" : "Simpan pengeluaran"}</button></div>
     </form></Modal>}
   </>;
 }
